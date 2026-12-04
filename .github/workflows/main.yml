@@ -35,6 +35,25 @@ jobs:
           echo "Project folder: $PROJ"
           ls -la "$PROJ"
 
+      - name: Fix CMake for exceptions (ncnn disables them)
+        run: |
+          CMAKE="$PROJ/app/src/main/cpp/CMakeLists.txt"
+          if [ -f "$CMAKE" ]; then
+            if ! grep -q "target_compile_options(qmsr PRIVATE -fexceptions" "$CMAKE"; then
+              cat >> "$CMAKE" << 'CMEOF'
+
+# Force exceptions and RTTI (ncnn prebuilt may disable them)
+target_compile_options(qmsr PRIVATE -fexceptions -frtti)
+set_target_properties(qmsr PROPERTIES CXX_EXCEPTIONS ON CXX_RTTI ON)
+CMEOF
+            fi
+            echo "=== CMakeLists after patch ==="
+            cat "$CMAKE"
+          else
+            echo "CMakeLists not found!"
+            exit 1
+          fi
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -45,12 +64,12 @@ jobs:
         run: |
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKM" --licenses > /dev/null || true
-          "$SDKM" --install "ndk;${NDK_VERSION}" "cmake;${CMAKE_VERSION}"
+          "\( SDKM" --install "ndk; \){NDK_VERSION}" "cmake;${CMAKE_VERSION}"
 
       - name: Download ncnn (android-vulkan prebuilt)
         run: |
           set -e
-          curl -fL -o ncnn.zip "https://github.com/Tencent/ncnn/releases/download/${NCNN_TAG}/ncnn-${NCNN_TAG}-android-vulkan.zip"
+          curl -fL -o ncnn.zip "https://github.com/Tencent/ncnn/releases/download/\( {NCNN_TAG}/ncnn- \){NCNN_TAG}-android-vulkan.zip"
           unzip -q ncnn.zip
           rm -rf "$PROJ/app/src/main/cpp/ncnn"
           mv "ncnn-${NCNN_TAG}-android-vulkan" "$PROJ/app/src/main/cpp/ncnn"
