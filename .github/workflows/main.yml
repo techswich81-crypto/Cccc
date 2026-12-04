@@ -20,13 +20,17 @@ jobs:
 
       - name: Unzip project
         run: |
-          set -e
+          set -euo pipefail
           if compgen -G "*.zip" > /dev/null; then
-            ZIP=$(ls *.zip | head -1)
+            ZIP=$(ls -1 *.zip | head -n 1)
             echo "Using $ZIP"
             mkdir -p proj
             unzip -q -o "$ZIP" -d proj
-            SETTINGS=$(find proj -name settings.gradle.kts | head -1)
+            SETTINGS=$(find proj -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | head -n 1)
+            if [ -z "$SETTINGS" ]; then
+              echo "settings.gradle(.kts) not found inside extracted zip!"
+              exit 1
+            fi
             PROJ=$(dirname "$SETTINGS")
           else
             PROJ="."
@@ -37,6 +41,7 @@ jobs:
 
       - name: Fix CMake for exceptions (ncnn disables them)
         run: |
+          set -euo pipefail
           CMAKE="$PROJ/app/src/main/cpp/CMakeLists.txt"
           if [ -f "$CMAKE" ]; then
             if ! grep -q "target_compile_options(qmsr PRIVATE -fexceptions" "$CMAKE"; then
@@ -50,7 +55,7 @@ CMEOF
             echo "=== CMakeLists after patch ==="
             cat "$CMAKE"
           else
-            echo "CMakeLists not found!"
+            echo "CMakeLists not found at: $CMAKE"
             exit 1
           fi
 
@@ -62,18 +67,27 @@ CMEOF
 
       - name: Install Android NDK and CMake
         run: |
+          set -euo pipefail
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKM" --licenses > /dev/null || true
-          "\( SDKM" --install "ndk; \){NDK_VERSION}" "cmake;${CMAKE_VERSION}"
+          "$SDKM" --install "ndk;${NDK_VERSION}" "cmake;${CMAKE_VERSION}"
 
       - name: Download ncnn (android-vulkan prebuilt)
         run: |
-          set -e
-          curl -fL -o ncnn.zip "https://github.com/Tencent/ncnn/releases/download/\( {NCNN_TAG}/ncnn- \){NCNN_TAG}-android-vulkan.zip"
-          unzip -q ncnn.zip
-          rm -rf "$PROJ/app/src/main/cpp/ncnn"
-          mv "ncnn-${NCNN_TAG}-android-vulkan" "$PROJ/app/src/main/cpp/ncnn"
-          ls "$PROJ/app/src/main/cpp/ncnn/arm64-v8a/lib/cmake/ncnn"
+          set -euo pipefail
+          ARCHIVE_NAME="ncnn-${NCNN_TAG}-android-vulkan"
+          curl -fL --retry 3 --retry-delay 2 -o ncnn.zip \
+            "https://github.com/Tencent/ncnn/releases/download/${NCNN_TAG}/${ARCHIVE_NAME}.zip"
+          unzip -q -o ncnn.zip
+          TARGET_DIR="$PROJ/app/src/main/cpp/ncnn"
+          rm -rf "$TARGET_DIR"
+          if [ -d "$ARCHIVE_NAME" ]; then
+            mv "$ARCHIVE_NAME" "$TARGET_DIR"
+          else
+            mkdir -p "$TARGET_DIR"
+            find . -maxdepth 2 -name "arm64-v8a" -exec dirname {} \; | head -n 1 | xargs -I{} cp -r "{}/*" "$TARGET_DIR/"
+          fi
+          ls -la "$TARGET_DIR/arm64-v8a/lib/cmake/ncnn"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -82,8 +96,14 @@ CMEOF
 
       - name: Build debug APK
         run: |
+          set -euo pipefail
           cd "$PROJ"
-          gradle assembleDebug --no-daemon --stacktrace
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew assembleDebug --no-daemon --stacktrace
+          else
+            gradle assembleDebug --no-daemon --stacktrace
+          fi
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
