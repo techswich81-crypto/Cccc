@@ -26,46 +26,29 @@ jobs:
           mkdir -p proj
           unzip -q -o "$ZIP" -d proj
           SETTINGS=$(find proj -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | head -n 1)
-          if [ -z "$SETTINGS" ]; then
-            echo "settings.gradle not found"
-            exit 1
-          fi
           PROJ=$(dirname "$SETTINGS")
           echo "PROJ=$PROJ" >> "$GITHUB_ENV"
           echo "Project: $PROJ"
 
-      - name: Fix C++ and Kotlin sources
+      - name: Fix sources
         run: |
           set -euo pipefail
           CPP="$PROJ/app/src/main/cpp/qm_sr.cpp"
-          CMAKE="$PROJ/app/src/main/cpp/CMakeLists.txt"
 
-          # CMake force exceptions
-          if [ -f "$CMAKE" ]; then
-            echo '' >> "$CMAKE"
-            echo '# Force exceptions' >> "$CMAKE"
-            echo 'set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fexceptions -frtti")' >> "$CMAKE"
-            echo 'target_compile_options(qmsr PRIVATE -fexceptions -frtti)' >> "$CMAKE"
-          fi
+          # Only remove try and catch lines (leave the body { ... } intact)
+          sed -i '/^[[:space:]]*try[[:space:]]*$/d' "$CPP"
+          sed -i '/catch (\.\.\.) { rc = -9; }/d' "$CPP"
+          echo "=== qm_sr.cpp patch ==="
+          sed -n '130,150p' "$CPP"
 
-          # Remove only the try and catch lines, keep the body
-          if [ -f "$CPP" ]; then
-            # Delete the line that is only "    try"
-            sed -i '/^[[:space:]]*try[[:space:]]*$/d' "$CPP"
-            # Delete the catch line
-            sed -i '/catch (\.\.\.) { rc = -9; }/d' "$CPP"
-            # The remaining { } around the rc = sr_run will still be valid C++
-            echo "Patched qm_sr.cpp"
-            sed -n '130,155p' "$CPP"
-          fi
-
-          # Fix media3 Size return type
-          find "$PROJ" -name "*.kt" -print0 | xargs -0 sed -i \
-            -e 's/fun configure(width: Int, height: Int): Pair<Int, Int>/fun configure(width: Int, height: Int): androidx.media3.common.util.Size/g' \
-            -e 's/return Pair(width, height)/return androidx.media3.common.util.Size(width, height)/g' \
-            -e 's/return Pair(w, h)/return androidx.media3.common.util.Size(w, h)/g' || true
-
-          echo "Kotlin configure fixed"
+          # Fix media3: use androidx.media3.common.util.Size instead of android.util.Size
+          for f in "$PROJ"/app/src/main/java/com/kakashi/qualitymax/CasEffect.kt \
+                   "$PROJ"/app/src/main/java/com/kakashi/qualitymax/FxEffect.kt; do
+            if [ -f "$f" ]; then
+              sed -i 's/import android.util.Size/import androidx.media3.common.util.Size/' "$f"
+              echo "Fixed Size import in $f"
+            fi
+          done
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
