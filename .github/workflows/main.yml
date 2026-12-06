@@ -30,43 +30,38 @@ jobs:
           echo "PROJ=$PROJ" >> "$GITHUB_ENV"
           echo "Project: $PROJ"
 
-      - name: Deep fix sources and build files
+      - name: Deep fix sources
         run: |
           set -euo pipefail
           CPP="$PROJ/app/src/main/cpp/qm_sr.cpp"
           CMAKE="$PROJ/app/src/main/cpp/CMakeLists.txt"
           BG="$PROJ/app/build.gradle.kts"
 
-          # 1. Remove try/catch (ncnn has no exceptions)
+          # Remove try/catch
           sed -i '/^[[:space:]]*try[[:space:]]*$/d' "$CPP"
           sed -i '/catch (\.\.\.) { rc = -9; }/d' "$CPP"
 
-          # 2. Fix media3 Size
-          for f in "$PROJ"/app/src/main/java/com/kakashi/qualitymax/CasEffect.kt \
-                   "$PROJ"/app/src/main/java/com/kakashi/qualitymax/FxEffect.kt; do
-            [ -f "$f" ] && sed -i 's/import android.util.Size/import androidx.media3.common.util.Size/' "$f"
-          done
+          # Fix media3 Size
+          sed -i 's/import android.util.Size/import androidx.media3.common.util.Size/' "$PROJ"/app/src/main/java/com/kakashi/qualitymax/CasEffect.kt || true
+          sed -i 's/import android.util.Size/import androidx.media3.common.util.Size/' "$PROJ"/app/src/main/java/com/kakashi/qualitymax/FxEffect.kt || true
 
-          # 3. Rewrite CMakeLists clean (no exceptions, link only what we need)
-          cat > "$CMAKE" << 'EOF'
-cmake_minimum_required(VERSION 3.18.1)
-project(qmsr)
-set(CMAKE_CXX_STANDARD 14)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(ncnn_DIR ${CMAKE_CURRENT_SOURCE_DIR}/ncnn/${ANDROID_ABI}/lib/cmake/ncnn)
-find_package(ncnn REQUIRED)
-add_library(qmsr SHARED qm_sr.cpp)
-target_link_libraries(qmsr ncnn android log)
-EOF
-          echo "=== CMakeLists ==="
+          # Clean CMakeLists (no exceptions)
+          printf '%s\n' \
+            'cmake_minimum_required(VERSION 3.18.1)' \
+            'project(qmsr)' \
+            'set(CMAKE_CXX_STANDARD 14)' \
+            'set(CMAKE_CXX_STANDARD_REQUIRED ON)' \
+            'set(ncnn_DIR ${CMAKE_CURRENT_SOURCE_DIR}/ncnn/${ANDROID_ABI}/lib/cmake/ncnn)' \
+            'find_package(ncnn REQUIRED)' \
+            'add_library(qmsr SHARED qm_sr.cpp)' \
+            'target_link_libraries(qmsr ncnn android log)' \
+            > "$CMAKE"
           cat "$CMAKE"
 
-          # 4. Remove -fexceptions -frtti from build.gradle (match ncnn)
+          # Remove exceptions flags from gradle
           if [ -f "$BG" ]; then
-            sed -i 's/cppFlags += "-std=c++14 -fexceptions -frtti"/cppFlags += "-std=c++14"/' "$BG"
+            sed -i 's/-fexceptions -frtti//' "$BG"
             sed -i 's/ndkVersion = ".*"/ndkVersion = "26.1.10909125"/' "$BG"
-            echo "=== build.gradle.kts defaultConfig snippet ==="
-            grep -A5 "defaultConfig\|cppFlags\|ndkVersion" "$BG" || true
           fi
 
       - name: Set up JDK 17
@@ -82,33 +77,24 @@ EOF
           yes | "$SDKM" --licenses > /dev/null || true
           "$SDKM" --install "ndk;${NDK_VERSION}" "cmake;${CMAKE_VERSION}"
 
-      - name: Download ncnn (non-vulkan)
+      - name: Download ncnn non-vulkan
         run: |
           set -euo pipefail
-          # Use non-vulkan package to avoid glslang/libc++ linker errors
           ARCHIVE_NAME="ncnn-${NCNN_TAG}-android"
           curl -fL --retry 3 --retry-delay 2 -o ncnn.zip \
             "https://github.com/Tencent/ncnn/releases/download/${NCNN_TAG}/${ARCHIVE_NAME}.zip"
           unzip -q -o ncnn.zip
           TARGET_DIR="$PROJ/app/src/main/cpp/ncnn"
           rm -rf "$TARGET_DIR"
-          # Package extracts as ncnn-*-android
           if [ -d "$ARCHIVE_NAME" ]; then
             mv "$ARCHIVE_NAME" "$TARGET_DIR"
           else
-            # fallback if nested differently
             EXTRACTED=$(find . -maxdepth 2 -type d -name "arm64-v8a" | head -n 1)
-            if [ -n "$EXTRACTED" ]; then
-              PARENT=$(dirname "$EXTRACTED")
-              mkdir -p "$TARGET_DIR"
-              cp -r "$PARENT"/* "$TARGET_DIR/"
-            else
-              echo "ncnn extract failed"
-              ls -la
-              exit 1
-            fi
+            PARENT=$(dirname "$EXTRACTED")
+            mkdir -p "$TARGET_DIR"
+            cp -a "$PARENT"/. "$TARGET_DIR/"
           fi
-          ls -la "$TARGET_DIR/arm64-v8a/lib/cmake/ncnn"
+          ls "$TARGET_DIR/arm64-v8a/lib/cmake/ncnn"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
