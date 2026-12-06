@@ -39,18 +39,57 @@ jobs:
           echo "Project folder: $PROJ"
           ls -la "$PROJ"
 
-      - name: Fix CMake for exceptions (ncnn disables them)
+      - name: Fix CMake + remove try-catch (ncnn disables exceptions)
         run: |
           set -euo pipefail
           CMAKE="$PROJ/app/src/main/cpp/CMakeLists.txt"
+          CPP="$PROJ/app/src/main/cpp/qm_sr.cpp"
+
+          # 1. Rewrite CMakeLists to force exceptions at the end
           if [ -f "$CMAKE" ]; then
-            if ! grep -q "target_compile_options(qmsr PRIVATE -fexceptions" "$CMAKE"; then
-              printf '\n# Force exceptions and RTTI (ncnn prebuilt may disable them)\ntarget_compile_options(qmsr PRIVATE -fexceptions -frtti)\nset_target_properties(qmsr PROPERTIES CXX_EXCEPTIONS ON CXX_RTTI ON)\n' >> "$CMAKE"
-            fi
+            # Remove any previous force lines we may have added
+            sed -i '/Force exceptions and RTTI/d' "$CMAKE" || true
+            sed -i '/target_compile_options(qmsr PRIVATE -fexceptions/d' "$CMAKE" || true
+            sed -i '/set_target_properties(qmsr PROPERTIES CXX_EXCEPTIONS/d' "$CMAKE" || true
+
+            cat >> "$CMAKE" << 'EOF'
+
+# Force exceptions/RTTI AFTER ncnn (last flags win)
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fexceptions -frtti")
+target_compile_options(qmsr PRIVATE -fexceptions -frtti)
+EOF
             echo "=== CMakeLists after patch ==="
             cat "$CMAKE"
           else
             echo "CMakeLists not found at: $CMAKE"
+            exit 1
+          fi
+
+          # 2. Remove try-catch from source (most reliable fix)
+          if [ -f "$CPP" ]; then
+            # Replace the try { ... } catch (...) { rc = -9; } with just the body
+            python3 - << 'PY'
+import re, sys
+path = sys.argv[1]
+with open(path, "r") as f:
+    src = f.read()
+
+# Remove try { and the matching catch
+pattern = r"\s*try\s*\{\s*(rc = sr_run\(.*?\);)\s*\}\s*catch\s*\(\.\.\.\)\s*\{\s*rc = -9;\s*\}"
+new_src, n = re.subn(pattern, r"\n    \1", src, flags=re.DOTALL)
+if n == 0:
+    # fallback simpler replace
+    new_src = src.replace("try\n    {", "").replace("catch (...) { rc = -9; }", "")
+    new_src = new_src.replace("catch (...) {rc = -9;}", "")
+with open(path, "w") as f:
+    f.write(new_src)
+print("Patched qm_sr.cpp (removed try-catch)")
+PY
+            "$CPP"
+            echo "=== qm_sr.cpp around line 130-150 ==="
+            sed -n '125,155p' "$CPP"
+          else
+            echo "qm_sr.cpp not found"
             exit 1
           fi
 
