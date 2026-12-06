@@ -6,8 +6,8 @@ on:
   workflow_dispatch:
 
 env:
-  NCNN_TAG: "20261020"
-  NDK_VERSION: "26.1.10909125"
+  NCNN_TAG: "20240820"
+  NDK_VERSION: "25.2.9519653"
   CMAKE_VERSION: "3.22.1"
 
 jobs:
@@ -30,25 +30,38 @@ jobs:
           echo "PROJ=$PROJ" >> "$GITHUB_ENV"
           echo "Project: $PROJ"
 
-      - name: Fix sources
+      - name: Fix sources + CMake link
         run: |
           set -euo pipefail
           CPP="$PROJ/app/src/main/cpp/qm_sr.cpp"
+          CMAKE="$PROJ/app/src/main/cpp/CMakeLists.txt"
 
-          # Only remove try and catch lines (leave the body { ... } intact)
+          # Remove try/catch only
           sed -i '/^[[:space:]]*try[[:space:]]*$/d' "$CPP"
           sed -i '/catch (\.\.\.) { rc = -9; }/d' "$CPP"
-          echo "=== qm_sr.cpp patch ==="
-          sed -n '130,150p' "$CPP"
 
-          # Fix media3: use androidx.media3.common.util.Size instead of android.util.Size
+          # Fix media3 Size import
           for f in "$PROJ"/app/src/main/java/com/kakashi/qualitymax/CasEffect.kt \
                    "$PROJ"/app/src/main/java/com/kakashi/qualitymax/FxEffect.kt; do
-            if [ -f "$f" ]; then
-              sed -i 's/import android.util.Size/import androidx.media3.common.util.Size/' "$f"
-              echo "Fixed Size import in $f"
-            fi
+            [ -f "$f" ] && sed -i 's/import android.util.Size/import androidx.media3.common.util.Size/' "$f"
           done
+
+          # Force c++_shared + correct link order for glslang
+          if [ -f "$CMAKE" ]; then
+            # Ensure we link c++_shared which has the missing hash symbol
+            if ! grep -q "c++_shared" "$CMAKE"; then
+              echo 'target_link_libraries(qmsr c++_shared)' >> "$CMAKE"
+            fi
+            # Also make sure ndkVersion in build.gradle matches if present
+            echo "=== CMakeLists ==="
+            cat "$CMAKE"
+          fi
+
+          # Force NDK version in build.gradle.kts
+          BG="$PROJ/app/build.gradle.kts"
+          if [ -f "$BG" ]; then
+            sed -i 's/ndkVersion = ".*"/ndkVersion = "25.2.9519653"/' "$BG" || true
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
