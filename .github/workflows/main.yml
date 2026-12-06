@@ -45,14 +45,7 @@ jobs:
           CMAKE="$PROJ/app/src/main/cpp/CMakeLists.txt"
           if [ -f "$CMAKE" ]; then
             if ! grep -q "target_compile_options(qmsr PRIVATE -fexceptions" "$CMAKE"; then
-              cat >> "$CMAKE" << 'CMEOF'
-              
-
-
-
-          target_compile_options(qmsr PRIVATE -fexceptions -frtti)
-              set_target_properties(qmsr PROPERTIES CXX_EXCEPTIONS ON CXX_RTTI ON)
-           CMEOF
+              printf '\n# Force exceptions and RTTI (ncnn prebuilt may disable them)\ntarget_compile_options(qmsr PRIVATE -fexceptions -frtti)\nset_target_properties(qmsr PROPERTIES CXX_EXCEPTIONS ON CXX_RTTI ON)\n' >> "$CMAKE"
             fi
             echo "=== CMakeLists after patch ==="
             cat "$CMAKE"
@@ -72,14 +65,14 @@ jobs:
           set -euo pipefail
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKM" --licenses > /dev/null || true
-          "\( SDKM" --install "ndk; \){NDK_VERSION}" "cmake;${CMAKE_VERSION}"
+          "$SDKM" --install "ndk;${NDK_VERSION}" "cmake;${CMAKE_VERSION}"
 
       - name: Download ncnn (android-vulkan prebuilt)
         run: |
           set -euo pipefail
           ARCHIVE_NAME="ncnn-${NCNN_TAG}-android-vulkan"
           curl -fL --retry 3 --retry-delay 2 -o ncnn.zip \
-            "https://github.com/Tencent/ncnn/releases/download/\( {NCNN_TAG}/ \){ARCHIVE_NAME}.zip"
+            "https://github.com/Tencent/ncnn/releases/download/${NCNN_TAG}/${ARCHIVE_NAME}.zip"
           unzip -q -o ncnn.zip
           TARGET_DIR="$PROJ/app/src/main/cpp/ncnn"
           rm -rf "$TARGET_DIR"
