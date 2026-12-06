@@ -21,85 +21,51 @@ jobs:
       - name: Unzip project
         run: |
           set -euo pipefail
-          if compgen -G "*.zip" > /dev/null; then
-            ZIP=$(ls -1 *.zip | head -n 1)
-            echo "Using $ZIP"
-            mkdir -p proj
-            unzip -q -o "$ZIP" -d proj
-            SETTINGS=$(find proj -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | head -n 1)
-            if [ -z "$SETTINGS" ]; then
-              echo "settings.gradle(.kts) not found!"
-              exit 1
-            fi
-            PROJ=$(dirname "$SETTINGS")
-          else
-            PROJ="."
+          ZIP=$(ls -1 *.zip | head -n 1)
+          echo "Using $ZIP"
+          mkdir -p proj
+          unzip -q -o "$ZIP" -d proj
+          SETTINGS=$(find proj -maxdepth 4 \( -name "settings.gradle.kts" -o -name "settings.gradle" \) | head -n 1)
+          if [ -z "$SETTINGS" ]; then
+            echo "settings.gradle not found"
+            exit 1
           fi
+          PROJ=$(dirname "$SETTINGS")
           echo "PROJ=$PROJ" >> "$GITHUB_ENV"
-          echo "Project folder: $PROJ"
-          ls -la "$PROJ"
+          echo "Project: $PROJ"
 
-      - name: Fix source (try-catch + media3)
+      - name: Fix C++ and Kotlin sources
         run: |
           set -euo pipefail
-          CMAKE="$PROJ/app/src/main/cpp/CMakeLists.txt"
           CPP="$PROJ/app/src/main/cpp/qm_sr.cpp"
+          CMAKE="$PROJ/app/src/main/cpp/CMakeLists.txt"
 
-          # Force exceptions in CMake
-          if [ -f "$CMAKE" ] && ! grep -q "Force exceptions" "$CMAKE"; then
-            printf '\n# Force exceptions/RTTI\nset(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fexceptions -frtti")\ntarget_compile_options(qmsr PRIVATE -fexceptions -frtti)\n' >> "$CMAKE"
+          # CMake force exceptions
+          if [ -f "$CMAKE" ]; then
+            echo '' >> "$CMAKE"
+            echo '# Force exceptions' >> "$CMAKE"
+            echo 'set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fexceptions -frtti")' >> "$CMAKE"
+            echo 'target_compile_options(qmsr PRIVATE -fexceptions -frtti)' >> "$CMAKE"
           fi
 
-          # Precise replace of try-catch in qm_sr.cpp
+          # Remove only the try and catch lines, keep the body
           if [ -f "$CPP" ]; then
-            python3 -c '
-import re, sys
-path = "'"$CPP"'"
-with open(path) as f:
-    src = f.read()
-old = """    int rc;
-    try
-    {
-        rc = sr_run(*g_net, in, w, h, out, scale, tile, pad, crop == JNI_TRUE, sin, sout,
-                    [&](float f) { if (mid) env->CallVoidMethod(cb, mid, f); });
-    }
-    catch (...) { rc = -9; }"""
-new = """    int rc = sr_run(*g_net, in, w, h, out, scale, tile, pad, crop == JNI_TRUE, sin, sout,
-                    [&](float f) { if (mid) env->CallVoidMethod(cb, mid, f); });"""
-if old in src:
-    src = src.replace(old, new)
-    print("Replaced try-catch block")
-else:
-    print("try-catch pattern not found, trying regex")
-    src2, n = re.subn(
-        r"int rc;\s*try\s*\{\s*(rc = sr_run\(.*?\);)\s*\}\s*catch\s*\(\.\.\.\)\s*\{\s*rc = -9;\s*\}",
-        r"int \1",
-        src, flags=re.DOTALL)
-    if n:
-        src = src2
-        print("Regex replaced")
-    else:
-        print("WARNING: could not find try-catch")
-with open(path, "w") as f:
-    f.write(src)
-'
-            echo "=== around nativeRun ==="
-            grep -n -A20 "nativeRun" "$CPP" | head -30
+            # Delete the line that is only "    try"
+            sed -i '/^[[:space:]]*try[[:space:]]*$/d' "$CPP"
+            # Delete the catch line
+            sed -i '/catch (\.\.\.) { rc = -9; }/d' "$CPP"
+            # The remaining { } around the rc = sr_run will still be valid C++
+            echo "Patched qm_sr.cpp"
+            sed -n '130,155p' "$CPP"
           fi
 
-          # Fix media3 configure return type (Size)
-          for f in "$PROJ"/app/src/main/java/com/kakashi/qualitymax/*.kt; do
-            if [ -f "$f" ]; then
-              # Ensure Size import and return type
-              if grep -q "fun configure" "$f"; then
-                sed -i 's/fun configure(width: Int, height: Int): Pair<Int, Int>/fun configure(width: Int, height: Int): androidx.media3.common.util.Size/' "$f" || true
-                sed -i 's/return Pair(width, height)/return androidx.media3.common.util.Size(width, height)/' "$f" || true
-                sed -i 's/return Pair(w, h)/return androidx.media3.common.util.Size(w, h)/' "$f" || true
-              fi
-            fi
-          done
-          echo "=== CasEffect / FxEffect configure ==="
-          grep -n "configure" "$PROJ"/app/src/main/java/com/kakashi/qualitymax/*.kt || true
+          # Fix media3 Size return type
+          find "$PROJ" -name "*.kt" -print0 | xargs -0 sed -i \
+            -e 's/fun configure(width: Int, height: Int): Pair<Int, Int>/fun configure(width: Int, height: Int): androidx.media3.common.util.Size/g' \
+            -e 's/return Pair(width, height)/return androidx.media3.common.util.Size(width, height)/g' \
+            -e 's/return Pair(w, h)/return androidx.media3.common.util.Size(w, h)/g' || true
+
+          echo "Kotlin configure fixed"
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -114,7 +80,7 @@ with open(path, "w") as f:
           yes | "$SDKM" --licenses > /dev/null || true
           "$SDKM" --install "ndk;${NDK_VERSION}" "cmake;${CMAKE_VERSION}"
 
-      - name: Download ncnn (android-vulkan prebuilt)
+      - name: Download ncnn
         run: |
           set -euo pipefail
           ARCHIVE_NAME="ncnn-${NCNN_TAG}-android-vulkan"
@@ -123,13 +89,8 @@ with open(path, "w") as f:
           unzip -q -o ncnn.zip
           TARGET_DIR="$PROJ/app/src/main/cpp/ncnn"
           rm -rf "$TARGET_DIR"
-          if [ -d "$ARCHIVE_NAME" ]; then
-            mv "$ARCHIVE_NAME" "$TARGET_DIR"
-          else
-            mkdir -p "$TARGET_DIR"
-            find . -maxdepth 2 -name "arm64-v8a" -exec dirname {} \; | head -n 1 | xargs -I{} cp -r {}/. "$TARGET_DIR/"
-          fi
-          ls -la "$TARGET_DIR/arm64-v8a/lib/cmake/ncnn"
+          mv "$ARCHIVE_NAME" "$TARGET_DIR"
+          ls "$TARGET_DIR/arm64-v8a/lib/cmake/ncnn"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
