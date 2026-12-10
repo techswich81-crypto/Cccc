@@ -28,23 +28,40 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Find project (unzips any zip in repo root)
+      - name: Find newest project zip and unzip
         run: |
           set -e
           shopt -s nullglob
-          i=0
-          for z in *.zip; do
-            i=$((i+1)); mkdir -p "_unz/$i"; unzip -q -o "$z" -d "_unz/$i"
-            echo "Unzipped: $z"
+          # Prefer highest QualityMax_vN.zip; fallback to any *.zip
+          BEST=""
+          BEST_N=-1
+          for z in QualityMax_v*.zip; do
+            n=$(echo "$z" | sed -n 's/.*_v\([0-9]\+\)\.zip/\1/p')
+            if [ -n "$n" ] && [ "$n" -gt "$BEST_N" ]; then
+              BEST_N=$n
+              BEST=$z
+            fi
           done
+          if [ -z "$BEST" ]; then
+            BEST=$(ls -1 *.zip 2>/dev/null | head -n 1 || true)
+          fi
+          if [ -z "$BEST" ]; then
+            echo "::error::Koi zip nahi mila"
+            exit 1
+          fi
+          echo "Using zip: $BEST"
+          rm -rf _unz && mkdir -p _unz
+          unzip -q -o "$BEST" -d _unz
           PROJ=""
           while IFS= read -r c; do
             d=$(dirname "$c")
-            if [ -f "$d/app/build.gradle.kts" ]; then PROJ="$d"; fi
-            if [ -f "$d/app/src/main/cpp/qm_sr.cpp" ]; then PROJ="$d"; fi
-          done < <(find . -name settings.gradle.kts -not -path "./.git/*" | sort)
+            if [ -f "$d/app/build.gradle.kts" ] || [ -f "$d/app/src/main/cpp/qm_sr.cpp" ]; then
+              PROJ="$d"
+            fi
+          done < <(find _unz -name settings.gradle.kts | sort)
           if [ -z "$PROJ" ]; then
-            echo "::error::Project nahi mila. Repo me QualityMax zip hona chahiye."
+            echo "::error::Project nahi mila inside $BEST"
+            find _unz | head -40
             exit 1
           fi
           echo "PROJ=$PROJ" >> "$GITHUB_ENV"
